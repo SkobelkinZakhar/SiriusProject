@@ -20,6 +20,10 @@ main = site / 'assets' / entry
 survey, = set(re.findall(r'\./(SurveyView-[\w-]+\.js)', main.read_text(encoding='utf-8')))
 assets = target / release
 shutil.copytree(main.parent, assets)
+for path in [assets / main.name, *assets.glob('HomeView-*.js')]:
+    text = path.read_text(encoding='utf-8')
+    text = text.replace('12 ситуационных дилемм', '12 вопросов и ситуаций').replace('12 дилемм', '12 вопросов')
+    path.write_text(text, encoding='utf-8')
 shutil.copyfile(source / 'ui.js', assets / survey)
 shutil.copyfile(source / 'style.css', assets / 'survey-v2.css')
 (target / 'index.html').write_text(replace(html, f'/assets/{entry}', f'/assets/{release}/{main.name}'), encoding='utf-8')

@@ -1,0 +1,38 @@
+:host{display:block;color:#182736;font:inherit;scroll-margin-top:20px}
+*,*::before,*::after{box-sizing:border-box}
+.survey-surface{width:min(100% - 32px,760px);margin:clamp(28px,6vw,72px) auto;min-height:56vh}
+.survey-overview{display:flex;justify-content:space-between;gap:12px;color:#516456;font-size:.81rem;font-weight:650;letter-spacing:.045em}
+progress{display:block;width:100%;height:5px;border:0;border-radius:20px;overflow:hidden;margin:12px 0 23px;background:#e5ebe5}
+progress::-webkit-progress-bar{background:#e5ebe5}
+progress::-webkit-progress-value{background:#25685d;transition:width .34s ease}
+progress::-moz-progress-bar{background:#25685d}
+.survey-panel{border:1px solid #dfe7df;border-radius:24px;padding:clamp(19px,5vw,36px);background:#fff;box-shadow:0 12px 36px #152b2210}
+h1{font-family:Georgia,serif;font-size:clamp(1.55rem,4vw,2.4rem);line-height:1.13;margin:0 0 18px;font-weight:600;letter-spacing:-.025em}
+h1:focus{outline:none}
+h2{font-size:.92rem;margin:10px 0 3px}
+p{line-height:1.55;margin:5px 0 10px}
+.scenario,.survey-status{color:#475a58}
+.survey-choices{display:grid;gap:9px}
+button{font:inherit;text-align:left;cursor:pointer;border-radius:12px;min-height:44px;padding:10px 15px;line-height:1.35;transition:background .16s ease,border-color .16s ease}
+button:focus-visible{outline:2px solid #b45b24;outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+.survey-option,.secondary{color:#1d443b;background:#fff;border:1px solid #cad9d2}
+.survey-option:hover,.secondary:hover{background:#f0f7f3}
+.survey-option[aria-pressed=true]{border-color:#25685d;background:#e4f2eb;box-shadow:inset 3px 0 #25685d}
+.primary{background:#20594e;color:#fff;border:1px solid #20594e;font-weight:640;text-align:center}
+.primary:not(:disabled):hover{background:#17453d}
+.survey-navigation{display:flex;justify-content:space-between;gap:12px;margin-top:24px;padding-top:16px;border-top:1px solid #e8eee8}
+.dilemma-chart{margin:18px 0;padding:10px 10px 9px;background:#f5f8f6;border:1px solid #e0ebe5;border-radius:18px;overflow:hidden}
+.dilemma-chart svg{display:block;width:100%;height:auto}
+.dilemma-chart figcaption{text-align:center;font-size:.75rem;color:#465c56}
+.chart-grid path{stroke:#dbe6df}.chart-grid text,.chart-caption{fill:#4a6259;font:11px system-ui,sans-serif}
+.chart-window{fill:#eaf1ed}.chart-boundary{stroke:#657d72;stroke-dasharray:3 4}
+.chart-past,.chart-future{fill:none;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.chart-past{stroke:#25493d}.chart-point{fill:#216e5d;stroke:#fff;stroke-width:2}
+.chart-future{stroke:#b25831;clip-path:inset(0 100% 0 0);animation:sirius-reveal .8s cubic-bezier(.15,.55,.3,1) forwards}
+.survey-feedback{border:1px solid #cbdfd4;background:#eef7f1;border-radius:14px;padding:12px 15px;animation:sirius-feedback .35s ease-out both}
+.survey-feedback h2{color:#20594e;margin-top:0}.decision{font-size:.87rem;font-weight:650}
+@keyframes sirius-reveal{to{clip-path:inset(0 0 0 0)}}
+@keyframes sirius-feedback{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:480px){.survey-surface{width:calc(100% - 20px)}.survey-panel{border-radius:16px}.dilemma-chart{padding:4px 2px 8px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}

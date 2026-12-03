@@ -92,13 +92,13 @@ def market_variants(profile, quotes, budget, radar, excluded, preference):
 
     details = {ticker: (item['name'], f"Погашение {item['maturity'].strftime('%d.%m.%Y')}" if item['maturity'] else 'Акция · основной режим Мосбиржи')
                for ticker, item in candidates.items()}
-    facts = {'profile': profile.risk_category, 'preference': preference, 'horizon': horizon.get('answer'),
+    facts = {'profile': profile.risk_category, 'preference': preference, 'excluded': sorted(excluded), 'horizon': horizon.get('answer'),
              'budget_by_class': {key: str(value.quantize(CENT)) for key, value in targets.items()},
              'candidates': {key: [{'ticker': item['ticker'], 'name': item['name'], 'lot_rub': str(lot_cost(item)),
                                    'maturity': str(item['maturity']) if item['maturity'] else None,
                                    'turnover_rub': str(item['turnover'])} for item in items] for key, items in affordable.items()}}
     prompt = ('Предложи от 2 до 5 разных учебных составов. Верни JSON {"variants":[{"name":"…","description":"…","stocks":["TICKER"],"bonds":["TICKER"]}]}. '
-              'Выбирай только тикеры из соответствующих списков. Если класс содержит кандидатов, включи хотя бы одну бумагу. '
+              'Выбирай тикеры точным копированием из соответствующих списков. Тикеры из excluded запрещены. Если класс содержит кандидатов, включи хотя бы одну бумагу. '
               'До четырёх акций и трёх ОФЗ в составе. Цена самого дорогого лота в классе, умноженная на число бумаг этого класса, должна укладываться в бюджет класса. '
               'Учитывай предпочтение пользователя, только если оно совместимо с правилами. Ищи разные принципы подбора по доступной цене лота, обороту и срокам. '
               'Дай короткое русское название до 42 символов и объяснение до 200. Не придумывай отрасли, риски, дивиденды или доходность. '
@@ -119,8 +119,10 @@ def market_variants(profile, quotes, budget, radar, excluded, preference):
                       position_count=len(active), source=source)
         variants.append(result)
 
-    if isinstance(generated, list):
-        for plan in generated[:5]:
+    def accept(proposals):
+        if not isinstance(proposals, list):
+            return
+        for plan in proposals[:5 - len(variants)]:
             if not isinstance(plan, dict):
                 continue
             name, description = plan.get('name'), plan.get('description')
@@ -134,6 +136,12 @@ def market_variants(profile, quotes, budget, radar, excluded, preference):
             if any(len(group) != len(set(group)) for group in groups.values()):
                 continue
             add(name.strip(), description.strip(), groups, 'ai')
+
+    accept(generated)
+    if len(variants) == 1 and any(len(items) > 1 for items in affordable.values()):
+        repair = {'already_used': [sorted(item) for item in seen], **facts}
+        alternative = ask_json(prompt + ' Первый проход дал только один допустимый состав. Предложи ещё два. Не повторяй наборы already_used. Перед ответом сверь каждый тикер с candidates.', repair)
+        accept(alternative.get('variants'))
 
     if len(variants) < 2:
         for mode, name, description in [
@@ -165,3 +173,4 @@ def market_variants(profile, quotes, budget, radar, excluded, preference):
         add('Свободный бюджет', 'С учётом долей, исключений и текущих цен подходящих целых лотов не нашлось.', {asset: [] for asset in ASSETS}, 'rules')
     return {**variants[0], 'variants': variants, 'catalog': catalogue,
             'market_size': sum(len(items) for _, items, _ in boards), 'unavailable': unavailable}
+

@@ -1,3 +1,4 @@
+import {u as useAuthStore} from './index-DhYhfS3T.js'
 import {button, card, node, page} from './survey-shared.js'
 
 const documentation = 'https://github.com/SkobelkinZakhar/SiriusProject/blob/feature/moex-survey/docs/PROJECT.md'
@@ -32,7 +33,11 @@ function cards(surface, items) {
 function followUp(surface, router, links) {
   const actions = node('nav', 'info-actions')
   actions.setAttribute('aria-label', 'Дальше по проекту')
-  actions.append(button('Пройти анкету', 'primary', () => router.push('/survey')))
+  const auth = useAuthStore()
+  actions.append(button('Пройти анкету', 'primary', () => {
+    if (auth.isAuthenticated) router.push('/survey')
+    else auth.showLoginModal = true
+  }))
   links.forEach(([text, href]) => actions.append(link(text, href)))
   surface.append(actions)
 }

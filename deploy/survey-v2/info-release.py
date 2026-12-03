@@ -19,7 +19,10 @@ shutil.copyfile(source / 'info-pages.js', assets / 'info-pages.js')
 for name, export in [('AboutView', 'About'), ('ContactsView', 'Methodology')]:
     chunk, = set(re.findall(rf'\./({name}-[\w-]+\.js)', entry_source))
     (assets / chunk).write_text(f"export {{{export} as default}} from './info-pages.js'\n", encoding='utf-8')
-with (assets / 'survey-v2.css').open('a', encoding='utf-8') as styles:
-    styles.write((source / 'info-pages.css').read_text(encoding='utf-8'))
+styles = assets / 'survey-v2.css'
+info_styles = (source / 'info-pages.css').read_text(encoding='utf-8')
+if info_styles.strip() not in styles.read_text(encoding='utf-8'):
+    with styles.open('a', encoding='utf-8') as output:
+        output.write(info_styles)
 html = html.replace(f'/assets/{entry}', f'/assets/{release}/{main.name}', 1)
 (work / 'index.html').write_text(html, encoding='utf-8')

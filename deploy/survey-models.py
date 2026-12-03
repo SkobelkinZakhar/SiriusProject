@@ -16,7 +16,7 @@ CHAIN = '''def _calculate_risk_score_with_ai(answers: List[Dict[str, Any]]) -> D
     system_prompt, user_prompt = _build_ai_prompt(answers)
     headers = {'Authorization': f'Bearer {settings.POLZA_API_KEY}'}
     url = f"{settings.POLZA_BASE_URL.rstrip('/')}/chat/completions"
-    for model in ('ag/gemini-2.5-flash-lite', 'ds/deepseek-v4-flash'):
+    for model in ('ag/gemini-3.5-flash-lite', 'ds/deepseek-v4.1-flash'):
         payload = {
             'model': model,
             'messages': [

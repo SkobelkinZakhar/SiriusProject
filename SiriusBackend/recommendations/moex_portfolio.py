@@ -14,6 +14,7 @@ from urllib.request import urlopen
 
 
 ISS_SHARES = "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities"
+ISS_BONDS = "https://iss.moex.com/iss/engines/stock/markets/bonds/boards/TQOB/securities"
 CACHE_SECONDS = 300
 
 
@@ -35,29 +36,38 @@ class MoexQuotes:
         self.context = ssl_context if ssl_context is not None else ssl.create_default_context(cafile=ca_file)
 
     @lru_cache(maxsize=128)
-    def _fetch(self, ticker, cache_period):
+    def _fetch(self, ticker, cache_period, asset='stocks'):
         fields = urlencode({
             "iss.meta": "off",
             "iss.only": "securities,marketdata",
-            "securities.columns": "SECID,LOTSIZE,PREVPRICE,PREVDATE",
+            "securities.columns": "SECID,LOTSIZE,PREVPRICE,PREVDATE,FACEVALUE,FACEUNIT,ACCRUEDINT",
             "marketdata.columns": "SECID,LAST,UPDATETIME,SYSTIME",
         })
-        with urlopen(f"{ISS_SHARES}/{ticker}.json?{fields}", context=self.context, timeout=5) as response:
+        base = ISS_BONDS if asset == 'bonds' else ISS_SHARES
+        with urlopen(f"{base}/{ticker}.json?{fields}", context=self.context, timeout=5) as response:
             payload = json.load(response, parse_float=Decimal)
         security = table_row(payload["securities"])
         market = table_row(payload["marketdata"])
         lot_size = security.get("LOTSIZE")
         if security.get("SECID") != ticker or type(lot_size) is not int or lot_size <= 0:
             raise ValueError("Missing or invalid lot size")
-        if market.get("LAST"):
+        if asset == 'bonds':
+            if security.get('FACEUNIT') not in ('SUR', 'RUB'):
+                raise ValueError('Expected a ruble-denominated bond')
+            quoted_percent = positive_decimal(market.get('LAST'))
+            price = quoted_percent * positive_decimal(security['FACEVALUE']) / 100 + Decimal(str(security['ACCRUEDINT']))
+        elif market.get('LAST'):
+            price = positive_decimal(market['LAST'])
+        else:
+            return positive_decimal(security.get('PREVPRICE')), lot_size, 'previous_session', security.get('PREVDATE')
+        if market.get('LAST'):
             trading_date = (market.get("SYSTIME") or "").split(" ")[0]
             update_time = market.get("UPDATETIME")
             timestamp = f"{trading_date}T{update_time}+03:00" if trading_date and update_time else None
-            return positive_decimal(market["LAST"]), lot_size, "last_trade", timestamp
-        return positive_decimal(security.get("PREVPRICE")), lot_size, "previous_session", security.get("PREVDATE")
+            return price, lot_size, 'last_trade', timestamp
 
-    def get(self, ticker):
-        return self._fetch(ticker, int(monotonic() // CACHE_SECONDS))
+    def get(self, ticker, asset='stocks'):
+        return self._fetch(ticker, int(monotonic() // CACHE_SECONDS), asset)
 
 
 def calculate_portfolio(allocation, tickers, quotes, *, budget=None):

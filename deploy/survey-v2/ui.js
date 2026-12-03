@@ -1,21 +1,7 @@
-import {y as api,A as endpoints,m as useRouter,o as onMounted,d as element} from './index-DhYhfS3T.js'
+import {y as api,A as endpoints} from './index-DhYhfS3T.js'
+import {button, card, node, page} from './survey-shared.js'
 
-const stylesheet = new URL('./survey-v2.css', import.meta.url).href
 const range = (last) => Array.from({length: last}, (_, index) => index)
-
-function node(tag, name, text) {
-  const result = document.createElement(tag)
-  if (name) result.className = name
-  if (text) result.textContent = text
-  return result
-}
-
-function button(text, name, click) {
-  const result = node('button', name, text)
-  result.type = 'button'
-  result.addEventListener('click', click)
-  return result
-}
 
 function chart(question, revealed) {
   const figure = node('figure', 'dilemma-chart')
@@ -36,13 +22,7 @@ function chart(question, revealed) {
   return figure
 }
 
-function mount(host, router) {
-  const root = host.attachShadow({mode: 'open'})
-  const css = node('link')
-  css.rel = 'stylesheet'
-  css.href = stylesheet
-  const surface = node('main', 'survey-surface')
-  root.append(css, surface)
+function mount(host, surface, router) {
   let questions = []
   let answers = {}
   let index = 0
@@ -75,7 +55,7 @@ function mount(host, router) {
     progress.setAttribute('aria-label', 'Прогресс анкеты')
     progress.max = questions.length
     progress.value = index + 1
-    const panel = node('article', 'survey-panel')
+    const panel = card()
     const heading = node('h1', '', question.title || question.text)
     heading.tabIndex = -1
     panel.append(heading)
@@ -194,11 +174,4 @@ function mount(host, router) {
   load()
 }
 
-export default {
-  setup() {
-    const router = useRouter()
-    let host
-    onMounted(() => mount(host, router))
-    return () => element('div', {ref: value => {host = value}})
-  },
-}
+export default page(mount)

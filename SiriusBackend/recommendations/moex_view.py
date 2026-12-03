@@ -7,7 +7,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import InvestmentProfile
-from .moex_portfolio import MoexQuotes, calculate_portfolio
+from .moex_portfolio import MoexQuotes
+from .profile_portfolio import build_portfolio, profile_radar
+from .serializers import InvestmentProfileSerializer
 
 
 @lru_cache(maxsize=1)
@@ -31,12 +33,11 @@ class MoexPortfolioView(APIView):
             return Response({'detail': 'Сначала пройдите анкету.'}, status=404)
 
         try:
-            result = calculate_portfolio(
-                profile.asset_allocation, ('SBER', 'LKOH', 'YDEX'), quotes_client(),
-                budget=query.validated_data.get('budget'),
-            )
+            result = build_portfolio(profile, quotes_client(), query.validated_data.get('budget'))
         except (ValueError, KeyError, TypeError, InvalidOperation):
-            return Response({'detail': 'В результате анкеты отсутствует корректная доля акций.'}, status=422)
+            return Response({'detail': 'В сохранённом профиле некорректное распределение активов.'}, status=422)
         except OSError:
             return Response({'detail': 'Источник котировок временно недоступен.'}, status=503)
+        result['profile'] = InvestmentProfileSerializer(profile).data
+        result['radar'] = profile_radar(profile)
         return Response(result, headers={'Cache-Control': 'private, no-store'})

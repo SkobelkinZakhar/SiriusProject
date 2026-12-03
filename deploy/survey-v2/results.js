@@ -112,8 +112,8 @@ function budgetDetails(data) {
 
 function portfolio(data) {
   const name = categories[data.profile.risk_category] || data.profile.risk_category
-  const section = card('Распределение и учебный портфель')
-  section.append(node('p','muted','Доли рассчитаны по анкете. Введите бюджет, чтобы увидеть, как их можно разложить на целые лоты.'))
+  const section = card('Распределение и конструктор портфеля')
+  section.append(node('p','muted','Введите бюджет, чтобы сравнить три состава с долями из вашей анкеты.'))
   allocation(section,data)
   const form = node('form','budget-form')
   const label = node('label','','Учебный бюджет в рублях')
@@ -122,7 +122,28 @@ function portfolio(data) {
   label.append(input)
   const submit = node('button','primary','Рассчитать лоты')
   submit.type = 'submit'
-  form.append(label,submit)
+  const priority = node('label','','Показать первым')
+  const select = node('select')
+  for (const [value,title] of [['sectors','Больше отраслей'],['compact','Меньше позиций'],['horizon','ОФЗ под срок']]) {
+    const option = node('option','',title)
+    option.value = value
+    select.append(option)
+  }
+  priority.append(select)
+  form.append(label,priority,submit)
+  const filters = node('details','portfolio-filters')
+  filters.append(node('summary','','Исключить отдельные бумаги'))
+  const filtersGrid = node('div','portfolio-filter-grid')
+  const checkboxes = (data.catalog || []).map(item => {
+    const option = node('label','',`${item.name} · ${item.ticker}`)
+    const checkbox = node('input')
+    checkbox.type = 'checkbox'; checkbox.value = item.ticker
+    option.prepend(checkbox)
+    filtersGrid.append(option)
+    return checkbox
+  })
+  filters.append(filtersGrid)
+  form.append(filters)
   const output = node('div','budget-output')
   const status = node('p','muted')
   status.setAttribute('role','status')
@@ -132,15 +153,52 @@ function portfolio(data) {
     submit.disabled = true
     output.replaceChildren()
     status.textContent = 'Получаем котировки и считаем лоты…'
+    const params = {budget:input.value, preferred:select.value, exclude:checkboxes.filter(item=>item.checked).map(item=>item.value).join(',')}
     try {
-      const {data: calculated} = await api.get('/recommendations/moex-portfolio/',{params:{budget:input.value}})
+      const {data: calculated} = await api.get('/recommendations/moex-portfolio/',{params})
       status.textContent = 'Суммы ориентировочные, без брокерских комиссий. Для ОФЗ учтён накопленный купонный доход.'
-      output.append(budgetDetails(calculated))
+      const variants = calculated.variants || [calculated]
+      let active = variants[0]
+      const switcher = node('div','variant-picker')
+      switcher.setAttribute('role','group')
+      switcher.setAttribute('aria-label','Варианты портфеля')
+      const selected = node('div')
+      let labels = {}
+      function show() {
+        switcher.replaceChildren()
+        for (const variant of variants) {
+          const item = button(labels[variant.id]?.name || variant.name || 'Состав портфеля','variant-choice',()=>{active=variant;show()})
+          item.setAttribute('aria-pressed',String(variant===active))
+          item.append(node('small','',`${variant.position_count ?? variant.positions.length} поз. · ${rub.format(Number(variant.buckets.stocks.spent)+Number(variant.buckets.bonds.spent))}`))
+          switcher.append(item)
+        }
+        selected.replaceChildren(node('p','variant-summary',labels[active.id]?.description || active.description),budgetDetails(active))
+      }
+      output.append(switcher,selected)
+      if (calculated.variants) {
+        const aiStatus = node('p','muted')
+        aiStatus.setAttribute('role','status')
+        const explain = button('Объяснить различия с ИИ','secondary',async()=>{
+          explain.disabled = true
+          aiStatus.textContent = 'Сравниваем готовые варианты…'
+          try {
+            const {data: explained} = await api.get('/recommendations/moex-portfolio/',{params:{...params,explain:1}})
+            const signature = variant => JSON.stringify([variant.positions.map(item=>[item.ticker,item.lots,item.status]),variant.buckets.stocks.remainder,variant.buckets.bonds.remainder])
+            const same = variants.every(variant => explained.variants?.some(other=>other.id===variant.id && signature(other)===signature(variant)))
+            labels = same ? explained.explanations || {} : {}
+            aiStatus.textContent = Object.keys(labels).length ? 'Добавлены пояснения ИИ по рассчитанным вариантам.' : 'Пояснения ИИ сейчас недоступны. Можно сравнить варианты по расчётам.'
+            show()
+          } catch { aiStatus.textContent = 'Пояснения ИИ сейчас недоступны.' }
+          finally { explain.disabled = false }
+        })
+        output.append(explain,aiStatus)
+      }
+      show()
     } catch (failure) {
       status.textContent = typeof failure.response?.data?.detail === 'string' ? failure.response.data.detail : 'Не удалось рассчитать лоты. Попробуйте ещё раз.'
     } finally {submit.disabled = false}
   })
-  section.append(node('p','muted',`Подбор для профиля «${name}» использует учебный список по секторам акций и срокам погашения ОФЗ. Расчёт стремится к равным суммам внутри каждого класса и учитывает размер целого лота.`),form,status,output)
+  section.append(node('p','muted',`Для профиля «${name}» калькулятор подбирает бумаги из учебного списка по котировкам, размеру лота и срокам погашения ОФЗ. Исключения применяются ко всем вариантам.`),form,status,output)
   const source = node('a','market-source','Источник котировок — Московская биржа')
   source.href = 'https://www.moex.com/a2193'
   source.target = '_blank'

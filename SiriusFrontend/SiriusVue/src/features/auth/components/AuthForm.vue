@@ -30,7 +30,7 @@
             autocomplete="username"
             required
             class="w-full px-4 py-2.5 rounded-xl bg-paper-50 border border-ink-200 focus:border-amber-600 focus:bg-white focus:outline-none text-ink-900 text-sm placeholder:text-ink-400 font-mono transition-all"
-            placeholder="например, admin или ivan"
+            placeholder="Имя пользователя"
           />
         </div>
 

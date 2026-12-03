@@ -20,6 +20,9 @@ assets = work / release
 shutil.copytree(main.parent, assets)
 for original, destination in [('ui.js', survey), ('results.js', results), ('shared.js', 'survey-shared.js'), ('style.css', 'survey-v2.css')]:
     shutil.copyfile(source / original, assets / destination)
+if (assets / 'info-pages.js').is_file():
+    with (assets / 'survey-v2.css').open('a', encoding='utf-8') as styles:
+        styles.write((source / 'info-pages.css').read_text(encoding='utf-8'))
 html = html.replace(f'/assets/{entry}', f'/assets/{release}/{main.name}', 1)
 html = re.sub(r'<script defer src="/assets/moex-results\.js\?v=[a-f0-9]+"></script>\s*', '', html)
 (work / 'index.html').write_text(html, encoding='utf-8')

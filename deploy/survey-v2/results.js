@@ -33,6 +33,30 @@ function radar(axes) {
   return section
 }
 
+function riskSummary(result) {
+  const section = card()
+  section.classList.add('result-heading')
+  const value = Number(result.risk_score)
+  const score = Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : null
+  section.append(node('p','survey-overview','Результат анкеты'),
+    node('h1','',`${categories[result.risk_category] || result.risk_category} профиль`))
+  if (score !== null) {
+    const meter = node('div','risk-meter')
+    meter.setAttribute('role','meter')
+    meter.setAttribute('aria-label','Склонность к риску')
+    meter.setAttribute('aria-valuemin','0')
+    meter.setAttribute('aria-valuemax','100')
+    meter.setAttribute('aria-valuenow',String(score))
+    meter.innerHTML = `<svg viewBox="0 0 180 180" aria-hidden="true"><circle class="risk-track" cx="90" cy="90" r="76"/><circle class="risk-value" cx="90" cy="90" r="76" pathLength="100" stroke-dasharray="${score} 100" transform="rotate(-90 90 90)"/></svg>`
+    const readout = node('span','risk-readout')
+    readout.setAttribute('aria-hidden','true')
+    readout.append(node('strong','',`${score}%`),node('small','',`${score} из 100`))
+    meter.append(readout)
+    section.append(meter,node('p','result-score','Склонность к риску'))
+  }
+  return section
+}
+
 function allocation(section, data) {
   const bar = node('div','allocation-bar')
   bar.setAttribute('aria-hidden','true')
@@ -132,14 +156,9 @@ async function mount(host,surface,router) {
   try {
     const {data} = await api.get('/recommendations/moex-portfolio/')
     const result = data.profile
-    const summary = card()
-    summary.classList.add('result-heading')
-    summary.append(node('p','survey-overview','Результат анкеты'),node('h1','',`${categories[result.risk_category] || result.risk_category} профиль`),node('p','result-score',`${result.risk_score} из 100 · склонность к риску`))
-    const scale = node('progress')
-    scale.setAttribute('aria-label','Оценка склонности к риску')
-    scale.max = 100; scale.value = result.risk_score
-    summary.append(scale)
-    surface.replaceChildren(summary,radar(data.radar || []))
+    const overview = node('div','result-overview')
+    overview.append(riskSummary(result),radar(data.radar || []))
+    surface.replaceChildren(overview)
     if (Array.isArray(result.recommendations) && result.recommendations.length) {
       const insights = card('Что учитывать при принятии решений')
       const list = node('ul','profile-insights')

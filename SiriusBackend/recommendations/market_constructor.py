@@ -1,0 +1,167 @@
+"""Build validated alternatives from one current Moscow Exchange snapshot."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from decimal import Decimal, ROUND_CEILING
+
+import requests
+from django.conf import settings
+
+from .profile_portfolio import CENT, build_portfolio
+
+
+ASSETS = ('stocks', 'bonds')
+MODELS = ('ag/gemini-3.5-flash-lite', 'ds/deepseek-v4.1-flash')
+
+
+def ask_json(prompt, facts, *, backup=False):
+    if not settings.POLZA_API_KEY:
+        return {}
+    for model in MODELS if backup else MODELS[:1]:
+        try:
+            response = requests.post(settings.POLZA_BASE_URL.rstrip('/') + '/chat/completions',
+                                     headers={'Authorization': 'Bearer ' + settings.POLZA_API_KEY}, timeout=(3, 10),
+                                     json={'model': model, 'temperature': 0.3, 'max_tokens': 1400,
+                                           'response_format': {'type': 'json_object'}, 'messages': [
+                                               {'role': 'system', 'content': prompt},
+                                               {'role': 'user', 'content': json.dumps(facts, ensure_ascii=False)},
+                                           ]})
+            if response.status_code in {401, 402, 403}:
+                break
+            response.raise_for_status()
+            decoded = json.loads(response.json()['choices'][0]['message']['content'])
+            if isinstance(decoded, dict):
+                return decoded
+        except (requests.RequestException, ValueError, TypeError, KeyError, IndexError):
+            continue
+    return {}
+
+
+def lot_cost(item):
+    price, size, *_ = item['quote']
+    return (price * size).quantize(CENT, rounding=ROUND_CEILING)
+
+
+def market_variants(profile, quotes, budget, radar, excluded, preference):
+    summary = build_portfolio(profile, quotes)
+    total = sum(summary['allocation'].values())
+    targets = {asset: budget * summary['allocation'][asset] / total for asset in ASSETS}
+
+    def read_board(asset):
+        if not targets[asset]:
+            return asset, [], False
+        try:
+            return asset, quotes.board(asset), False
+        except (OSError, ValueError, KeyError, TypeError):
+            return asset, [], True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        boards = list(pool.map(read_board, ASSETS))
+    unavailable = [asset for asset, _, error in boards if error]
+    if unavailable and len(unavailable) == sum(value > 0 for value in targets.values()):
+        raise OSError('MOEX boards unavailable')
+
+    candidates = {}
+    affordable = {}
+    catalogue = []
+    today = date.today()
+    horizon = next((axis for axis in radar if axis['label'] == 'Горизонт'), {})
+    horizon_date = date(today.year + {1: 1, 2: 3, 3: 5, 4: 5}.get(horizon.get('value'), 3), today.month, min(today.day, 28))
+
+    for asset, items, _ in boards:
+        eligible = [item for item in items if item['ticker'] not in excluded and lot_cost(item) <= targets[asset]]
+        ordered = sorted(eligible, key=lambda item: (-item['turnover'], item['ticker']))
+        cheap = sorted(eligible, key=lambda item: (lot_cost(item), item['ticker']))[:8]
+        if asset == 'bonds':
+            nearby = sorted(eligible, key=lambda item: (item['maturity'] > horizon_date, abs((item['maturity'] - horizon_date).days)))[:10]
+            shortlist = ordered[:18] + cheap + nearby
+        else:
+            shortlist = ordered[:30] + cheap
+        affordable[asset] = list({item['ticker']: item for item in shortlist}.values())
+        candidates.update({item['ticker']: item for item in affordable[asset]})
+        shown = {item['ticker']: item for item in affordable[asset]}
+        for item in items:
+            if item['ticker'] in excluded:
+                shown[item['ticker']] = item
+        catalogue.extend({'ticker': item['ticker'], 'name': item['name']} for item in shown.values())
+
+    class Snapshot:
+        def get(self, ticker, asset):
+            return candidates[ticker]['quote']
+
+    details = {ticker: (item['name'], f"Погашение {item['maturity'].strftime('%d.%m.%Y')}" if item['maturity'] else 'Акция · основной режим Мосбиржи')
+               for ticker, item in candidates.items()}
+    facts = {'profile': profile.risk_category, 'preference': preference, 'horizon': horizon.get('answer'),
+             'budget_by_class': {key: str(value.quantize(CENT)) for key, value in targets.items()},
+             'candidates': {key: [{'ticker': item['ticker'], 'name': item['name'], 'lot_rub': str(lot_cost(item)),
+                                   'maturity': str(item['maturity']) if item['maturity'] else None,
+                                   'turnover_rub': str(item['turnover'])} for item in items] for key, items in affordable.items()}}
+    prompt = ('Предложи от 2 до 5 разных учебных составов. Верни JSON {"variants":[{"name":"…","description":"…","stocks":["TICKER"],"bonds":["TICKER"]}]}. '
+              'Выбирай только тикеры из соответствующих списков. Если класс содержит кандидатов, включи хотя бы одну бумагу. '
+              'До четырёх акций и трёх ОФЗ в составе. Цена самого дорогого лота в классе, умноженная на число бумаг этого класса, должна укладываться в бюджет класса. '
+              'Учитывай предпочтение пользователя, только если оно совместимо с правилами. Ищи разные принципы подбора по доступной цене лота, обороту и срокам. '
+              'Дай короткое русское название до 42 символов и объяснение до 200. Не придумывай отрасли, риски, дивиденды или доходность. '
+              'Если вариантов мало, верни столько уникальных вариантов, сколько можно собрать. Не указывай количество лотов.')
+    generated = ask_json(prompt, facts, backup=True).get('variants') if candidates else []
+    variants = []
+    seen = set()
+
+    def add(name, description, groups, source):
+        result = build_portfolio(profile, Snapshot(), budget, groups=groups, instrument_details=details)
+        active = frozenset(row['ticker'] for row in result['positions'] if row.get('lots'))
+        if active in seen:
+            return
+        if source == 'ai' and len(active) != sum(map(len, groups.values())):
+            return
+        seen.add(active)
+        result.update(id=f'variant-{len(variants) + 1}', name=name, description=description,
+                      position_count=len(active), source=source)
+        variants.append(result)
+
+    if isinstance(generated, list):
+        for plan in generated[:5]:
+            if not isinstance(plan, dict):
+                continue
+            name, description = plan.get('name'), plan.get('description')
+            if not all(isinstance(value, str) and 0 < len(value.strip()) <= limit for value, limit in [(name, 42), (description, 200)]):
+                continue
+            groups = {asset: plan.get(asset) for asset in ASSETS}
+            if any(not isinstance(group, list) or len(group) > maximum or bool(group) != bool(affordable[asset])
+                   or any(not isinstance(ticker, str) or ticker not in candidates or candidates[ticker]['asset'] != asset for ticker in group)
+                   for (asset, group), maximum in zip(groups.items(), (4, 3))):
+                continue
+            if any(len(group) != len(set(group)) for group in groups.values()):
+                continue
+            add(name.strip(), description.strip(), groups, 'ai')
+
+    if len(variants) < 2:
+        for mode, name, description in [
+            ('cheap', 'Доступные лоты', 'Одна бумага на класс с наименьшей доступной ценой лота.'),
+            ('turnover', 'По обороту торгов', 'Позиции отобраны по обороту за торговую сессию с учётом бюджета на целые лоты.'),
+            ('horizon', 'Погашение ОФЗ ближе к сроку', 'Сроки ОФЗ сопоставлены с горизонтом анкеты. При отсутствии ответа используется ориентир три года.'),
+        ]:
+            groups = {}
+            for asset, items in affordable.items():
+                if mode == 'cheap':
+                    ordered = sorted(items, key=lot_cost)
+                elif mode == 'horizon' and asset == 'bonds':
+                    ordered = sorted(items, key=lambda item: (item['maturity'] > horizon_date, abs((item['maturity'] - horizon_date).days)))
+                else:
+                    ordered = items
+                selected = []
+                maximum = (3 if asset == 'stocks' else 2) if mode == 'turnover' else 1
+                for item in ordered:
+                    tentative = [*selected, item]
+                    if max(map(lot_cost, tentative)) * len(tentative) <= targets[asset]:
+                        selected = tentative
+                    if len(selected) == maximum:
+                        break
+                groups[asset] = [item['ticker'] for item in selected]
+            if candidates:
+                add(name, description, groups, 'rules')
+
+    if not variants:
+        add('Свободный бюджет', 'С учётом долей, исключений и текущих цен подходящих целых лотов не нашлось.', {asset: [] for asset in ASSETS}, 'rules')
+    return {**variants[0], 'variants': variants, 'catalog': catalogue,
+            'market_size': sum(len(items) for _, items, _ in boards), 'unavailable': unavailable}

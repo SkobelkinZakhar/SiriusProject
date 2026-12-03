@@ -1,18 +1,21 @@
-import json
+import re
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 from functools import lru_cache
+from pathlib import Path
 
-import requests
-from django.conf import settings
+from django.core import signing
 from rest_framework import permissions, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .market_constructor import ask_json, market_variants
 from .models import InvestmentProfile
 from .moex_portfolio import MoexQuotes
-from .profile_portfolio import VARIANTS, build_portfolio, construct_portfolios, instrument_catalog, profile_radar
+from .profile_portfolio import build_portfolio, instrument_catalog, profile_radar
 from .serializers import InvestmentProfileSerializer
+
+
+DISCUSSION_SALT = 'moex-portfolio-discussion-v1'
 
 
 @lru_cache(maxsize=1)
@@ -23,38 +26,21 @@ def quotes_client():
 
 class PortfolioQuery(serializers.Serializer):
     budget = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('1'), required=False)
-    preferred = serializers.ChoiceField(choices=list(VARIANTS), default='sectors')
-    exclude = serializers.CharField(required=False, allow_blank=True, max_length=180)
-    explain = serializers.BooleanField(default=False)
+    exclude = serializers.CharField(required=False, allow_blank=True, max_length=1200)
+    preference = serializers.CharField(required=False, allow_blank=True, max_length=240)
 
 
-def explain_variants(variants, radar):
-    if not settings.POLZA_API_KEY:
-        return {}
-    facts = [{'id': item['id'], 'rule': item['description'], 'positions': [row['name'] for row in item['positions'] if row.get('lots')],
-              'remainder': {key: str(bucket.get('remainder', 0)) for key, bucket in item['buckets'].items() if key in ('stocks', 'bonds')}}
-             for item in variants]
-    data = {'variants': facts, 'horizon': next((axis['answer'] for axis in radar if axis['label'] == 'Горизонт'), None)}
-    prompt = ('Верни JSON {"variants":{"compact":{"name":"…","description":"…"},"sectors":{…},"horizon":{…}}}. '
-              'Для каждого варианта дай короткое понятное русское название до 40 символов и отличие до 160 символов. '
-              'Опирайся только на входные данные. Без новых инструментов, обещаний доходности и указаний купить. '
-              'Нулевое число лотов означает, что вариант не сформирован. Не придумывай сроки.')
-    try:
-        response = requests.post(settings.POLZA_BASE_URL.rstrip('/') + '/chat/completions',
-                                 headers={'Authorization': 'Bearer ' + settings.POLZA_API_KEY}, timeout=(3, 8),
-                                 json={'model': 'ag/gemini-3.5-flash-lite', 'temperature': 0, 'max_tokens': 500,
-                                       'response_format': {'type': 'json_object'}, 'messages': [
-                                           {'role': 'system', 'content': prompt},
-                                           {'role': 'user', 'content': json.dumps(data, ensure_ascii=False)},
-                                       ]})
-        response.raise_for_status()
-        answers = json.loads(response.json()['choices'][0]['message']['content'])['variants']
-        return {key: {'name': item['name'].strip(), 'description': item['description'].strip()}
-                for key, item in answers.items() if key in VARIANTS and isinstance(item, dict)
-                and isinstance(item.get('name'), str) and 0 < len(item['name'].strip()) <= 40
-                and isinstance(item.get('description'), str) and 0 < len(item['description'].strip()) <= 160}
-    except (requests.RequestException, ValueError, KeyError, TypeError, IndexError, AttributeError):
-        return {}
+class DiscussionRequest(serializers.Serializer):
+    snapshot = serializers.CharField(max_length=10000)
+    question = serializers.CharField(max_length=420)
+
+
+def discussion_snapshot(user_id, variant):
+    facts = {'user': user_id, 'name': variant['name'], 'description': variant['description'], 'budget': str(variant['budget']),
+             'buckets': {key: {k: str(v) for k, v in bucket.items()} for key, bucket in variant['buckets'].items()},
+             'positions': [{key: str(row[key]) for key in ('ticker', 'name', 'class', 'reason', 'lot_price', 'amount', 'lots')}
+                           for row in variant['positions'] if row.get('lots')]}
+    return signing.dumps(facts, salt=DISCUSSION_SALT, compress=True)
 
 
 class MoexPortfolioView(APIView):
@@ -70,22 +56,40 @@ class MoexPortfolioView(APIView):
         parameters = query.validated_data
         budget = parameters.get('budget')
         excluded = set(filter(None, parameters.get('exclude', '').split(',')))
-        catalog = instrument_catalog()
-        if excluded.difference(item['ticker'] for item in catalog):
-            return Response({'detail': 'Выберите бумаги из доступного списка.'}, status=400)
+        if any(not re.fullmatch(r'[A-Z0-9]{1,14}', ticker) for ticker in excluded):
+            return Response({'detail': 'Проверьте список исключённых тикеров.'}, status=400)
         radar = profile_radar(profile)
         try:
             if budget is None:
                 result = build_portfolio(profile, quotes_client())
-                result['catalog'] = catalog
+                result['catalog'] = instrument_catalog()
             else:
-                result = construct_portfolios(profile, quotes_client(), budget, radar, parameters['preferred'], excluded)
+                result = market_variants(profile, quotes_client(), budget, radar, excluded, parameters.get('preference', ''))
+                for variant in result['variants']:
+                    variant['discussion_snapshot'] = discussion_snapshot(request.user.pk, variant)
         except (ValueError, KeyError, TypeError, InvalidOperation):
             return Response({'detail': 'В сохранённом профиле некорректное распределение активов.'}, status=422)
         except OSError:
-            return Response({'detail': 'Источник котировок временно недоступен.'}, status=503)
+            return Response({'detail': 'Котировки Мосбиржи временно недоступны. Попробуйте ещё раз.'}, status=503)
         result['profile'] = InvestmentProfileSerializer(profile).data
         result['radar'] = radar
-        if budget is not None and parameters['explain']:
-            result['explanations'] = explain_variants(result['variants'], radar)
         return Response(result, headers={'Cache-Control': 'private, no-store'})
+
+    def post(self, request):
+        serializer = DiscussionRequest(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            facts = signing.loads(serializer.validated_data['snapshot'], salt=DISCUSSION_SALT, max_age=1800)
+            if facts.pop('user', None) != request.user.pk:
+                raise signing.BadSignature()
+        except signing.BadSignature:
+            return Response({'detail': 'Пересчитайте портфель, чтобы обсудить этот состав.'}, status=400)
+        prompt = ('Ответь на вопрос об учебном составе по-русски в JSON {"answer":"…"}. '
+                  'Используй только факты подписанного расчёта. Не выдумывай котировки, прогнозы, сравнения или рекомендации купить. '
+                  'Если для ответа нужны другие данные, сообщи, какие. Пиши до 800 символов. '
+                  'Если человек хочет изменить состав, объясни, что можно поменять предпочтение или исключения в калькуляторе.')
+        output = ask_json(prompt, {'portfolio': facts, 'question': serializer.validated_data['question']})
+        answer = output.get('answer')
+        if not isinstance(answer, str) or not answer.strip():
+            return Response({'detail': 'Обсуждение временно недоступно. Расчёт сохранён на экране.'}, status=503)
+        return Response({'answer': answer.strip()[:1200]}, headers={'Cache-Control': 'private, no-store'})

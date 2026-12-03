@@ -5,6 +5,7 @@ import json
 import re
 import ssl
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from time import monotonic
@@ -31,6 +32,27 @@ def table_row(table):
     return dict(zip(table["columns"], table["data"][0]))
 
 
+def market_quote(security, market, asset):
+    lot_size = security.get('LOTSIZE')
+    if type(lot_size) is not int or lot_size <= 0:
+        raise ValueError('Missing or invalid lot size')
+    last = market.get('LAST')
+    quote_date = ((market.get('SYSTIME') or '').split(' ')[0] if last else security.get('PREVDATE'))
+    if asset == 'bonds':
+        if security.get('FACEUNIT') not in ('SUR', 'RUB'):
+            raise ValueError('Expected a ruble-denominated bond')
+        accrued = Decimal(str(security['ACCRUEDINT']))
+        if not accrued.is_finite() or accrued < 0:
+            raise ValueError('Invalid accrued interest')
+        price = positive_decimal(last or security.get('PREVPRICE')) * positive_decimal(security['FACEVALUE']) / 100 + accrued
+    else:
+        price = positive_decimal(last or security.get('PREVPRICE'))
+    timestamp = quote_date
+    if last and quote_date and market.get('UPDATETIME'):
+        timestamp = f"{quote_date}T{market['UPDATETIME']}+03:00"
+    return price, lot_size, 'last_trade' if last else 'previous_session', timestamp
+
+
 class MoexQuotes:
     def __init__(self, *, ca_file=None, ssl_context=None):
         self.context = ssl_context if ssl_context is not None else ssl.create_default_context(cafile=ca_file)
@@ -48,26 +70,56 @@ class MoexQuotes:
             payload = json.load(response, parse_float=Decimal)
         security = table_row(payload["securities"])
         market = table_row(payload["marketdata"])
-        lot_size = security.get("LOTSIZE")
-        if security.get("SECID") != ticker or type(lot_size) is not int or lot_size <= 0:
-            raise ValueError("Missing or invalid lot size")
-        if asset == 'bonds':
-            if security.get('FACEUNIT') not in ('SUR', 'RUB'):
-                raise ValueError('Expected a ruble-denominated bond')
-            quoted_percent = positive_decimal(market.get('LAST'))
-            price = quoted_percent * positive_decimal(security['FACEVALUE']) / 100 + Decimal(str(security['ACCRUEDINT']))
-        elif market.get('LAST'):
-            price = positive_decimal(market['LAST'])
-        else:
-            return positive_decimal(security.get('PREVPRICE')), lot_size, 'previous_session', security.get('PREVDATE')
-        if market.get('LAST'):
-            trading_date = (market.get("SYSTIME") or "").split(" ")[0]
-            update_time = market.get("UPDATETIME")
-            timestamp = f"{trading_date}T{update_time}+03:00" if trading_date and update_time else None
-            return price, lot_size, 'last_trade', timestamp
+        if security.get('SECID') != ticker:
+            raise ValueError('Unexpected instrument')
+        return market_quote(security, market, asset)
 
     def get(self, ticker, asset='stocks'):
         return self._fetch(ticker, int(monotonic() // CACHE_SECONDS), asset)
+
+    def board(self, asset):
+        return self._board(asset, int(monotonic() // CACHE_SECONDS))
+
+    @lru_cache(maxsize=12)
+    def _board(self, asset, cache_period):
+        base = ISS_BONDS if asset == 'bonds' else ISS_SHARES
+        query = urlencode({
+            'iss.meta': 'off', 'iss.only': 'securities,marketdata',
+            'securities.columns': 'SECID,SHORTNAME,SECNAME,LOTSIZE,INSTRID,SECTYPE,FACEVALUE,FACEUNIT,ACCRUEDINT,PREVPRICE,PREVDATE,MATDATE',
+            'marketdata.columns': 'SECID,LAST,UPDATETIME,SYSTIME,VALTODAY_RUR',
+        })
+        with urlopen(f'{base}.json?{query}', context=self.context, timeout=7) as response:
+            payload = json.load(response, parse_float=Decimal)
+
+        def rows(table):
+            return (dict(zip(table['columns'], row)) for row in table['data'])
+
+        market = {row['SECID']: row for row in rows(payload['marketdata'])}
+        instruments = []
+        for security in rows(payload['securities']):
+            ticker = security['SECID']
+            if not re.fullmatch(r'[A-Z0-9]{1,14}', ticker) or security.get('FACEUNIT') not in ('SUR', 'RUB'):
+                continue
+            try:
+                maturity = None
+                if asset == 'bonds':
+                    if not str(security.get('SHORTNAME') or '').startswith('ОФЗ'):
+                        continue
+                    maturity = date.fromisoformat(security['MATDATE'])
+                    if maturity <= date.today():
+                        continue
+                elif security.get('INSTRID') != 'EQIN' or str(security.get('SECTYPE')) not in ('1', '2'):
+                    continue
+                current = market.get(ticker, {})
+                quote = market_quote(security, current, asset)
+                quote_day = date.fromisoformat(quote[3][:10])
+                if (date.today() - quote_day).days > 10:
+                    continue
+            except (ValueError, KeyError, TypeError, InvalidOperation):
+                continue
+            instruments.append({'ticker': ticker, 'name': security.get('SHORTNAME') or ticker, 'asset': asset,
+                                'maturity': maturity, 'turnover': current.get('VALTODAY_RUR') or 0, 'quote': quote})
+        return instruments
 
 
 def calculate_portfolio(allocation, tickers, quotes, *, budget=None):

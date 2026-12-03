@@ -113,7 +113,7 @@ function budgetDetails(data) {
 function portfolio(data) {
   const name = categories[data.profile.risk_category] || data.profile.risk_category
   const section = card('Распределение и конструктор портфеля')
-  section.append(node('p','muted','Введите бюджет, чтобы сравнить три состава с долями из вашей анкеты.'))
+  section.append(node('p','muted','Введите бюджет и при желании добавьте предпочтение. Мы сравним несколько составов с долями из вашей анкеты.'))
   allocation(section,data)
   const form = node('form','budget-form')
   const label = node('label','','Учебный бюджет в рублях')
@@ -122,27 +122,41 @@ function portfolio(data) {
   label.append(input)
   const submit = node('button','primary','Рассчитать лоты')
   submit.type = 'submit'
-  const priority = node('label','','Показать первым')
-  const select = node('select')
-  for (const [value,title] of [['sectors','Больше отраслей'],['compact','Меньше позиций'],['horizon','ОФЗ под срок']]) {
-    const option = node('option','',title)
-    option.value = value
-    select.append(option)
-  }
-  priority.append(select)
-  form.append(label,priority,submit)
+  const preference = node('label','portfolio-preference','Что учесть (необязательно)')
+  const preferenceInput = node('input')
+  preferenceInput.type = 'text'; preferenceInput.maxLength = 240
+  preferenceInput.placeholder = 'Например, короткие ОФЗ или меньше позиций'
+  preference.append(preferenceInput)
+  form.append(label,preference,submit)
   const filters = node('details','portfolio-filters')
   filters.append(node('summary','','Исключить отдельные бумаги'))
   const filtersGrid = node('div','portfolio-filter-grid')
-  const checkboxes = (data.catalog || []).map(item => {
-    const option = node('label','',`${item.name} · ${item.ticker}`)
-    const checkbox = node('input')
-    checkbox.type = 'checkbox'; checkbox.value = item.ticker
-    option.prepend(checkbox)
-    filtersGrid.append(option)
-    return checkbox
-  })
-  filters.append(filtersGrid)
+  const marketFilter = node('input','market-filter')
+  marketFilter.type = 'search'
+  marketFilter.placeholder = 'Найти по названию или тикеру'
+  marketFilter.setAttribute('aria-label','Найти бумагу для исключения')
+  const checkboxes = new Map()
+  function updateFilters(items) {
+    for (const item of items) {
+      if (checkboxes.has(item.ticker)) continue
+      const option = node('label','',`${item.name} · ${item.ticker}`)
+      const checkbox = node('input')
+      checkbox.type = 'checkbox'; checkbox.value = item.ticker
+      option.prepend(checkbox)
+      filtersGrid.append(option)
+      checkboxes.set(item.ticker,checkbox)
+    }
+    filterInstruments()
+  }
+  function filterInstruments() {
+    const term = marketFilter.value.trim().toLowerCase()
+    for (const checkbox of checkboxes.values()) {
+      checkbox.parentElement.hidden = !checkbox.parentElement.textContent.toLowerCase().includes(term)
+    }
+  }
+  marketFilter.addEventListener('input',filterInstruments)
+  updateFilters(data.catalog || [])
+  filters.append(marketFilter,filtersGrid)
   form.append(filters)
   const output = node('div','budget-output')
   const status = node('p','muted')
@@ -152,59 +166,82 @@ function portfolio(data) {
     if (submit.disabled) return
     submit.disabled = true
     output.replaceChildren()
-    status.textContent = 'Получаем котировки и считаем лоты…'
-    const params = {budget:input.value, preferred:select.value, exclude:checkboxes.filter(item=>item.checked).map(item=>item.value).join(',')}
+    status.textContent = 'Получаем список Мосбиржи, подбираем составы и считаем лоты…'
+    const params = {budget:input.value, preference:preferenceInput.value.trim(), exclude:[...checkboxes.values()].filter(item=>item.checked).map(item=>item.value).join(',')}
     try {
       const {data: calculated} = await api.get('/recommendations/moex-portfolio/',{params})
-      status.textContent = 'Суммы ориентировочные, без брокерских комиссий. Для ОФЗ учтён накопленный купонный доход.'
+      updateFilters(calculated.catalog || [])
+      const market = calculated.market_size ? `Проверено бумаг на Мосбирже: ${calculated.market_size}. ` : ''
+      const unavailable = calculated.unavailable?.length ? 'Часть котировок недоступна. ' : ''
+      status.textContent = market + unavailable + 'Суммы без брокерских комиссий. Для ОФЗ учтён накопленный купонный доход.'
       const variants = calculated.variants || [calculated]
       let active = variants[0]
       const switcher = node('div','variant-picker')
       switcher.setAttribute('role','group')
       switcher.setAttribute('aria-label','Варианты портфеля')
       const selected = node('div')
-      let labels = {}
       function show() {
         switcher.replaceChildren()
         for (const variant of variants) {
-          const item = button(labels[variant.id]?.name || variant.name || 'Состав портфеля','variant-choice',()=>{active=variant;show()})
+          const item = button(variant.name || 'Состав портфеля','variant-choice',()=>{active=variant;show()})
           item.setAttribute('aria-pressed',String(variant===active))
           item.append(node('small','',`${variant.position_count ?? variant.positions.length} поз. · ${rub.format(Number(variant.buckets.stocks.spent)+Number(variant.buckets.bonds.spent))}`))
           switcher.append(item)
         }
-        selected.replaceChildren(node('p','variant-summary',labels[active.id]?.description || active.description),budgetDetails(active))
+        const label = active.source === 'ai' ? 'Подбор ИИ, лоты проверены калькулятором' : 'Подбор по правилам калькулятора'
+        selected.replaceChildren(node('p','variant-summary',active.description),node('p','muted variant-note',label),budgetDetails(active))
+        if (active.discussion_snapshot && active.position_count) selected.append(discussion(active, preferenceInput))
       }
       output.append(switcher,selected)
-      if (calculated.variants) {
-        const aiStatus = node('p','muted')
-        aiStatus.setAttribute('role','status')
-        const explain = button('Объяснить различия с ИИ','secondary',async()=>{
-          explain.disabled = true
-          aiStatus.textContent = 'Сравниваем готовые варианты…'
-          try {
-            const {data: explained} = await api.get('/recommendations/moex-portfolio/',{params:{...params,explain:1}})
-            const signature = variant => JSON.stringify([variant.positions.map(item=>[item.ticker,item.lots,item.status]),variant.buckets.stocks.remainder,variant.buckets.bonds.remainder])
-            const same = variants.every(variant => explained.variants?.some(other=>other.id===variant.id && signature(other)===signature(variant)))
-            labels = same ? explained.explanations || {} : {}
-            aiStatus.textContent = Object.keys(labels).length ? 'Добавлены пояснения ИИ по рассчитанным вариантам.' : 'Пояснения ИИ сейчас недоступны. Можно сравнить варианты по расчётам.'
-            show()
-          } catch { aiStatus.textContent = 'Пояснения ИИ сейчас недоступны.' }
-          finally { explain.disabled = false }
-        })
-        output.append(explain,aiStatus)
-      }
       show()
     } catch (failure) {
       status.textContent = typeof failure.response?.data?.detail === 'string' ? failure.response.data.detail : 'Не удалось рассчитать лоты. Попробуйте ещё раз.'
     } finally {submit.disabled = false}
   })
-  section.append(node('p','muted',`Для профиля «${name}» калькулятор подбирает бумаги из учебного списка по котировкам, размеру лота и срокам погашения ОФЗ. Исключения применяются ко всем вариантам.`),form,status,output)
+  section.append(node('p','muted',`Для профиля «${name}» калькулятор получает список акций и ОФЗ Мосбиржи и проверяет, какие лоты укладываются в бюджет каждого класса. Исключения применяются ко всем вариантам.`),form,status,output)
   const source = node('a','market-source','Источник котировок — Московская биржа')
   source.href = 'https://www.moex.com/a2193'
   source.target = '_blank'
   source.rel = 'noopener noreferrer'
   section.append(source)
   return section
+}
+
+function discussion(variant, preferenceInput) {
+  const panel = node('details','portfolio-discussion')
+  panel.append(node('summary','','Обсудить этот вариант с ИИ'))
+  const form = node('form','discussion-form')
+  const label = node('label','','Вопрос по этому составу')
+  const question = node('textarea')
+  question.required = true; question.maxLength = 420; question.rows = 2
+  question.placeholder = 'Например, почему в этом составе именно такой срок ОФЗ?'
+  label.append(question)
+  const submit = node('button','primary','Задать вопрос')
+  submit.type = 'submit'
+  const answer = node('p','discussion-answer')
+  answer.setAttribute('role','status')
+  const usePreference = button('Перенести вопрос в предпочтения','secondary',()=>{
+    preferenceInput.value = question.value.trim().slice(0,240)
+    preferenceInput.focus()
+  })
+  usePreference.hidden = true
+  form.append(label,submit)
+  panel.append(form,answer,usePreference)
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    if (submit.disabled || !question.value.trim()) return
+    submit.disabled = true
+    usePreference.hidden = true
+    answer.textContent = 'Разбираем выбранный состав…'
+    try {
+      const {data} = await api.post('/recommendations/moex-portfolio/',{snapshot:variant.discussion_snapshot,question:question.value.trim()})
+      answer.textContent = data.answer
+      usePreference.hidden = false
+    } catch (failure) {
+      answer.textContent = failure.response?.data?.detail || 'Не удалось получить ответ. Попробуйте ещё раз.'
+    } finally {submit.disabled = false}
+  })
+  return panel
 }
 
 async function mount(host,surface,router) {

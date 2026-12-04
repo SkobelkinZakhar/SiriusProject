@@ -128,36 +128,6 @@ function portfolio(data) {
   preferenceInput.placeholder = 'Например, короткие ОФЗ или меньше позиций'
   preference.append(preferenceInput)
   form.append(label,preference,submit)
-  const filters = node('details','portfolio-filters')
-  filters.append(node('summary','','Исключить отдельные бумаги'))
-  const filtersGrid = node('div','portfolio-filter-grid')
-  const marketFilter = node('input','market-filter')
-  marketFilter.type = 'search'
-  marketFilter.placeholder = 'Найти по названию или тикеру'
-  marketFilter.setAttribute('aria-label','Найти бумагу для исключения')
-  const checkboxes = new Map()
-  function updateFilters(items) {
-    for (const item of items) {
-      if (checkboxes.has(item.ticker)) continue
-      const option = node('label','',`${item.name} · ${item.ticker}`)
-      const checkbox = node('input')
-      checkbox.type = 'checkbox'; checkbox.value = item.ticker
-      option.prepend(checkbox)
-      filtersGrid.append(option)
-      checkboxes.set(item.ticker,checkbox)
-    }
-    filterInstruments()
-  }
-  function filterInstruments() {
-    const term = marketFilter.value.trim().toLowerCase()
-    for (const checkbox of checkboxes.values()) {
-      checkbox.parentElement.hidden = !checkbox.parentElement.textContent.toLowerCase().includes(term)
-    }
-  }
-  marketFilter.addEventListener('input',filterInstruments)
-  updateFilters(data.catalog || [])
-  filters.append(marketFilter,filtersGrid)
-  form.append(filters)
   const output = node('div','budget-output')
   const status = node('p','muted')
   status.setAttribute('role','status')
@@ -167,10 +137,9 @@ function portfolio(data) {
     submit.disabled = true
     output.replaceChildren()
     status.textContent = 'Получаем список Мосбиржи, подбираем составы и считаем лоты…'
-    const params = {budget:input.value, preference:preferenceInput.value.trim(), exclude:[...checkboxes.values()].filter(item=>item.checked).map(item=>item.value).join(',')}
+    const params = {budget:input.value, preference:preferenceInput.value.trim()}
     try {
       const {data: calculated} = await api.get('/recommendations/moex-portfolio/',{params})
-      updateFilters(calculated.catalog || [])
       const market = calculated.market_size ? `Проверено бумаг на Мосбирже: ${calculated.market_size}. ` : ''
       const unavailable = calculated.unavailable?.length ? 'Часть котировок недоступна. ' : ''
       status.textContent = market + unavailable + 'Суммы без брокерских комиссий. Для ОФЗ учтён накопленный купонный доход.'
@@ -198,7 +167,7 @@ function portfolio(data) {
       status.textContent = typeof failure.response?.data?.detail === 'string' ? failure.response.data.detail : 'Не удалось рассчитать лоты. Попробуйте ещё раз.'
     } finally {submit.disabled = false}
   })
-  section.append(node('p','muted',`Для профиля «${name}» калькулятор получает список акций и ОФЗ Мосбиржи и проверяет, какие лоты укладываются в бюджет каждого класса. Исключения применяются ко всем вариантам.`),form,status,output)
+  section.append(node('p','muted',`Для профиля «${name}» калькулятор сравнивает до шести составов по цене лота, обороту и срокам ОФЗ. Каждый состав укладывается в бюджет своего класса активов.`),form,status,output)
   const source = node('a','market-source','Источник котировок — Московская биржа')
   source.href = 'https://www.moex.com/a2193'
   source.target = '_blank'

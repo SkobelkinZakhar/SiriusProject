@@ -1,7 +1,7 @@
 import {u as useAuthStore} from './index-DhYhfS3T.js'
 import {button, card, node, page} from './survey-shared.js'
 
-const documentation = 'https://github.com/SkobelkinZakhar/SiriusProject/blob/feature/moex-survey/docs/PROJECT.md'
+const documentation = 'https://github.com/SkobelkinZakhar/SiriusProject/blob/main/docs/PROJECT.md'
 const methodology = '/contacts'
 
 function link(text, href, className = 'info-link') {
